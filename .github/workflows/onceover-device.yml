@@ -1,0 +1,78 @@
+# 手機 App（mobile/app）在 Android 模擬器上的實機流程測試。只在 App 有變動時跑，跟原本的 CI 分開。
+name: Onceover device test
+
+on:
+  push:
+    branches: ["claude/**"]
+    paths: ["mobile/app/**", ".github/workflows/onceover-device.yml"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: onceover-device-${{ github.ref }}
+  cancel-in-progress: true
+
+defaults:
+  run:
+    working-directory: mobile/app
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 22, cache: npm, cache-dependency-path: mobile/app/package-lock.json }
+      - uses: actions/setup-java@v4
+        with: { distribution: temurin, java-version: 17 }
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.gradle/caches
+            ~/.gradle/wrapper
+          key: gradle-${{ hashFiles('mobile/app/package-lock.json') }}
+      - run: npm ci
+      - run: npm run typecheck
+      - run: npm test
+      - run: npx expo prebuild -p android --no-install
+        env: { CI: "1" }
+      - name: Build APK
+        run: cd android && ./gradlew assembleRelease -PreactNativeArchitectures=arm64-v8a,x86_64 --no-daemon -q
+      - uses: actions/upload-artifact@v4
+        with: { name: apk, path: mobile/app/android/app/build/outputs/apk/release/app-release.apk, retention-days: 14 }
+
+  device:
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        api: [30, 34, 36]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 22 }
+      - uses: actions/download-artifact@v4
+        with: { name: apk, path: apk }
+      - name: Start emulator
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm.rules
+          sudo udevadm control --reload-rules && sudo udevadm trigger --name-match=kvm
+          SM="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"; AVD="$ANDROID_HOME/cmdline-tools/latest/bin/avdmanager"
+          IMG="system-images;android-${{ matrix.api }};google_apis;x86_64"
+          (yes || true) | "$SM" emulator platform-tools "$IMG" > /tmp/sdk.log 2>&1 || (tail -20 /tmp/sdk.log; exit 1)
+          echo no | "$AVD" create avd -n t -k "$IMG" -d pixel_6 --force
+          nohup "$ANDROID_HOME/emulator/emulator" -avd t -no-window -no-audio -no-boot-anim -no-snapshot -gpu swiftshader_indirect -memory 4096 -cores 4 > /tmp/emu.log 2>&1 &
+          timeout 600 "$ANDROID_HOME/platform-tools/adb" wait-for-device shell 'while [ "$(getprop sys.boot_completed)" != 1 ]; do sleep 2; done'
+          sleep 20
+      - name: Device test
+        run: node e2e/device.mjs --apk "$GITHUB_WORKSPACE/apk/app-release.apk"
+      - if: always()
+        run: cat e2e/device-results/report.md >> "$GITHUB_STEP_SUMMARY"; tail -20 /tmp/emu.log
+      - if: always()
+        uses: actions/upload-artifact@v4
+        with: { name: "device-api${{ matrix.api }}", path: mobile/app/e2e/device-results, retention-days: 14 }

@@ -49,3 +49,6 @@ secrets/
 # 原生模組的 Gradle 建置輸出
 modules/*/android/build/
 modules/*/android/.cxx/
+
+# 實機測試的報告與截圖
+e2e/device-results/
