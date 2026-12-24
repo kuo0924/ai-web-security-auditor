@@ -87,7 +87,8 @@ jobs:
         run: node e2e/device.mjs --apk "$GITHUB_WORKSPACE/apk/app-release.apk"
       - if: always()
         run: |
-          tail -30 /tmp/emu.log || true
+          tail -5 /tmp/emu.log || true
+          python3 -m pip install -q pillow --break-system-packages && python3 e2e/contact-sheet.py e2e/device-results || true
           cat e2e/device-results/report.md >> "$GITHUB_STEP_SUMMARY" || true
       - if: always()
         uses: actions/upload-artifact@v4

@@ -143,10 +143,11 @@ const results = [];
 async function test(name, fn) {
   const t0 = Date.now();
   let r;
+  let debug = '';
   try { r = { name, status: 'PASS', note: (await fn()) ?? '' }; }
   catch (e) {
     if (e instanceof Skip) r = { name, status: 'SKIP', note: e.message };
-    else { r = { name, status: 'FAIL', note: e.message }; shot(`FAIL-${name.replace(/[^\p{L}\p{N}]+/gu, '-').slice(0, 24)}`); }
+    else { r = { name, status: 'FAIL', note: e.message }; shot(`FAIL-${name.replace(/[^\p{L}\p{N}]+/gu, '-').slice(0, 24)}`); if (alive) debug = (await ui()).filter((n) => n.w && (n.desc || n.text)).map((n) => n.desc || n.text).join(' ┃ ').slice(0, 900); }
     if (e instanceof Stop) r.stop = true;
   }
   if (alive && r.status !== 'SKIP') {
@@ -156,12 +157,14 @@ async function test(name, fn) {
   r.sec = ((Date.now() - t0) / 1000).toFixed(1);
   results.push(r);
   console.log(`${r.status}  ${name}${r.note ? `  — ${r.note}` : ''}`);
+  if (debug) console.log(`      當時畫面：${debug}`);
   return r;
 }
 const eq = (got, want, what) => { if (got !== want) throw new Error(`${what}：預期 ${want}，實際 ${got}`); };
 const ok = (v, what) => { if (!v) throw new Error(what); };
 let alive = false;
 let crashSeen = 0;
+let halted = ''; // 停下來的原因
 function crashes() {
   const log = adb(['logcat', '-d', '-b', 'crash', '-v', 'brief']);
   const lines = log.split(/\r?\n/).filter((l) => l.includes(PKG) || /FATAL EXCEPTION|signal \d+ \(SIG/.test(l));
@@ -219,7 +222,12 @@ const setup = await test('準備：安裝 App、放入測試照片', async () =>
   return `${files.length} 個測試檔`;
 });
 
-if (!setup.stop && setup.status === 'PASS') await run();
+try {
+  if (setup.status === 'PASS') await run();
+} catch (e) {
+  results.push({ name: '測試腳本本身出錯', status: 'FAIL', note: String(e.stack ?? e).slice(0, 300), sec: '0' });
+  console.log(e);
+}
 finish();
 
 async function run() {
@@ -357,7 +365,6 @@ async function run() {
   });
 }
 /** 前面當機或停手之後，後面的步驟就不跑 */
-let halted = '';
 async function step(name, fn) {
   if (halted) { results.push({ name, status: 'SKIP', note: `前面停下來了：${halted}`, sec: '0' }); console.log(`SKIP  ${name}`); return false; }
   const r = await test(name, fn);
