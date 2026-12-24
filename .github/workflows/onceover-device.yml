@@ -79,7 +79,7 @@ jobs:
           IMG="system-images;android-${{ matrix.api }};google_apis;x86_64"
           (yes || true) | "$SM" emulator platform-tools "$IMG" > /tmp/sdk.log 2>&1 || (tail -20 /tmp/sdk.log; exit 1)
           echo no | "$AVD" create avd -n t -k "$IMG" -d pixel_6 --force
-          nohup "$ANDROID_HOME/emulator/emulator" -avd t -no-window -no-audio -no-boot-anim -no-snapshot -gpu swiftshader_indirect -memory 4096 -cores 4 > /tmp/emu.log 2>&1 &
+          nohup "$ANDROID_HOME/emulator/emulator" -avd t -no-window -no-audio -no-boot-anim -no-snapshot -gpu swiftshader_indirect -memory 4096 -cores 4 -timezone Asia/Taipei -change-locale zh-TW > /tmp/emu.log 2>&1 &
           EMU=$!; sleep 15; kill -0 $EMU || { cat /tmp/emu.log; exit 1; }
           timeout 420 "$ANDROID_HOME/platform-tools/adb" wait-for-device shell 'while [ "$(getprop sys.boot_completed)" != 1 ]; do sleep 2; done'
           sleep 20

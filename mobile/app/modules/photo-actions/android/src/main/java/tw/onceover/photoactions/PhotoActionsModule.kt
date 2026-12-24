@@ -39,6 +39,13 @@ class PhotoActionsModule : Module() {
       trashLauncher.launch(TrashInput(uris, trashed = true))
     }
 
+    // 查單一網址時 MediaStore 會連垃圾桶裡的一起回傳，所以要看 IS_TRASHED，不能只看查不查得到
+    AsyncFunction("stillInLibrary") Coroutine { uris: List<String> ->
+      withContext(Dispatchers.IO) {
+        uris.map { inLibrary(Uri.parse(it)) }
+      }
+    }
+
     AsyncFunction("fileSizes") Coroutine { uris: List<String> ->
       withContext(Dispatchers.IO) {
         uris.map { querySize(Uri.parse(it)) }
@@ -102,6 +109,16 @@ class PhotoActionsModule : Module() {
       "country" to address.countryName,
       "isoCountryCode" to address.countryCode,
     )
+  }
+
+  private fun inLibrary(uri: Uri): Boolean = try {
+    val trash = Build.VERSION.SDK_INT >= Build.VERSION_CODES.R
+    val column = if (trash) MediaStore.MediaColumns.IS_TRASHED else MediaStore.MediaColumns._ID
+    resolver.query(uri, arrayOf(column), null, null, null)?.use { c ->
+      c.moveToFirst() && !(trash && c.getInt(0) == 1)
+    } ?: true
+  } catch (e: Exception) {
+    true
   }
 
   private fun querySize(uri: Uri): Double? = try {

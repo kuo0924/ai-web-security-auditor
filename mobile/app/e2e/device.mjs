@@ -306,7 +306,10 @@ async function run() {
     await tap('全部'); s = await state(); ok(!s.card.desc.startsWith('影片'), '沒有切回照片');
   });
   await step('相似照片：找到三連拍，保留一張', async () => {
-    const chip = await waitFor('這張有相似的照片，打開比較', 60_000);
+    await waitFor(/^相似照片，[1-9]\d* 組$/, 60_000, '背景分析找到相似照片');
+    // 連拍前面還有別的測試照片，先滑到連拍那張
+    for (let i = 0; i < 4 && !(await guard()).day.endsWith('1月15日'); i++) await swipe(0.75, 0);
+    const chip = await waitFor('這張有相似的照片，打開比較', 10_000);
     const s = await guard(); shot('similar-chip'); tapAt(chip);
     await waitFor(/拍的照片，(保留|移到封存區)$/, 15_000, '比較畫面'); shot('compare');
     const b = await waitFor(/^保留 \d+ 張，其他移到封存區$/); const kept = Number((b.desc || b.text).match(/\d+/)[0]);
@@ -343,9 +346,10 @@ async function run() {
     await step('按「允許」：只問一次，照片進系統垃圾桶（不是永久刪除）', async () => {
       await removeFlow(true);
       const nodes = await ui(); ok(!nodes.some((n) => /providers\.media/.test(n.pkg)), '系統又問了第二次');
-      await waitFor(new RegExp(`^移除了 ${trashed} 張照片`)); await sleep(1200); shot('freed');
       const files = onDisk(); const inTrash = files.filter((f) => f.startsWith('.trashed'));
-      eq(inTrash.length, trashed, '系統垃圾桶裡的測試檔'); return `${inTrash.length} 個檔案在系統垃圾桶，可以救回`;
+      eq(inTrash.length, trashed, '系統垃圾桶裡的測試檔');
+      await waitFor(new RegExp(`^移除了 ${trashed} 張照片`), 15_000, `App 顯示「移除了 ${trashed} 張照片」（檔案確實已進系統垃圾桶）`); await sleep(1200); shot('freed');
+      await tap('繼續整理'); eq((await state()).archive, 0, '移除後的封存區'); return `${inTrash.length} 個檔案在系統垃圾桶，可以救回`;
     });
   }
   await test('滑動流暢度', async () => {

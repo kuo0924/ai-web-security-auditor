@@ -190,7 +190,7 @@ export default function ArchiveScreen() {
           </View>
         ) : (
           <View style={{ gap: t.space[2] }}>
-            <Text variant="title" accessibilityRole="header">{result?.outcome === 'failed' ? '沒有移除成功' : '已取消'}</Text>
+            <Text variant="title" accessibilityRole="header">{result?.outcome === 'cancelled' ? '已取消' : '沒有移除成功'}</Text>
             <Text color="text-muted">照片都還在封存區，什麼都沒有被刪除。</Text>
           </View>
         )}

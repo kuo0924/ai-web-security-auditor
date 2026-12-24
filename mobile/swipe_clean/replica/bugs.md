@@ -12,6 +12,7 @@
 | BUG-003 | （Expo）載入下一頁期間繼續滑，滑過的照片會跑回來 | S2 | fixed in 3b628c4（上線前就修掉） |
 | BUG-004 | （Expo）背景載入與滑動的資料庫交易交錯，滑動悄悄寫入失敗 | S1 | fixed in 3b628c4（上線前就修掉） |
 | BUG-005 | （Expo）假相簿的刪除方式不在 schema 允許範圍 | S4 | fixed in 3b628c4（只影響測試） |
+| BUG-006 | （Expo）Android 按「允許」刪除後，App 顯示「已取消」 | S2 | fixed，等模擬器重測 |
 
 ---
 
@@ -153,3 +154,20 @@ Status：fixed in 3b628c4
 - iOS：expo-media-library 刪除時按「不允許」的錯誤訊息是否被 `cancel|denied|grant` 判斷到（不然會顯示「沒有移除成功」而不是「已取消」，照片都還在，不影響資料）。
 - iCloud「最佳化儲存空間」：原圖不在手機時，卡片顯示要多久、會不會耗流量。
 - web 預覽：滑鼠拖曳不會觸發卡片手勢（觸控可以）。只影響 web 預覽，不影響手機。
+
+---
+
+### BUG-006：Android 按「允許」刪除後，App 顯示「已取消」
+
+- Severity：S2　影響版本：0.1.0–0.4.0 的 Expo APK（Android 11 以上全部）
+- 發現：2026-12-24，`e2e/device.mjs` 在 Android 11、14、16 模擬器上都重現
+
+Steps：左滑幾張 → 封存區 → 移除 → 系統視窗按「允許」
+Expected：顯示「移除了 N 張照片」，封存區清空
+Actual：顯示「已取消，照片都還在封存區」
+
+Root cause：刪除後用 `Asset.getFilename()` 對帳。MediaStore 用單一網址查詢時會連垃圾桶裡的檔案一起回傳，
+所以每張都被當成「還在」。
+Fix：原生模組新增 `stillInLibrary`，看 `IS_TRASHED`。結果畫面也只在真的取消時才寫「已取消」。
+Test：`src/__tests__/nativeLibrary.android.test.ts`（修之前 2 個失敗）＋ `e2e/device.mjs`。
+為什麼之前沒抓到：假相簿刪除後就查不到檔案，跟真的 Android 行為不同。
