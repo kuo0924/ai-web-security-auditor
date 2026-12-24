@@ -28,7 +28,14 @@ jobs:
         with: { node-version: 22, cache: npm, cache-dependency-path: mobile/app/package-lock.json }
       - uses: actions/setup-java@v4
         with: { distribution: temurin, java-version: 17 }
-      - uses: actions/cache@v4
+      # App 程式沒變（只改測試腳本）就直接用上次編好的 APK
+      - id: apk
+        uses: actions/cache@v4
+        with:
+          path: mobile/app/out/app-release.apk
+          key: apk-v1-${{ hashFiles('mobile/app/src/**', '!mobile/app/src/__tests__/**', 'mobile/app/modules/**', 'mobile/app/assets/**', 'mobile/app/app.json', 'mobile/app/package-lock.json') }}
+      - if: steps.apk.outputs.cache-hit != 'true'
+        uses: actions/cache@v4
         with:
           path: |
             ~/.gradle/caches
@@ -37,12 +44,16 @@ jobs:
       - run: npm ci
       - run: npm run typecheck
       - run: npm test
-      - run: npx expo prebuild -p android --no-install
+      - if: steps.apk.outputs.cache-hit != 'true'
+        run: npx expo prebuild -p android --no-install
         env: { CI: "1" }
       - name: Build APK
-        run: cd android && ./gradlew assembleRelease -PreactNativeArchitectures=arm64-v8a,x86_64 --no-daemon -q
+        if: steps.apk.outputs.cache-hit != 'true'
+        run: |
+          (cd android && ./gradlew assembleRelease -PreactNativeArchitectures=arm64-v8a,x86_64 --no-daemon -q)
+          mkdir -p out && cp android/app/build/outputs/apk/release/app-release.apk out/
       - uses: actions/upload-artifact@v4
-        with: { name: apk, path: mobile/app/android/app/build/outputs/apk/release/app-release.apk, retention-days: 14 }
+        with: { name: apk, path: mobile/app/out/app-release.apk, retention-days: 14 }
 
   device:
     needs: build
@@ -59,7 +70,9 @@ jobs:
       - uses: actions/download-artifact@v4
         with: { name: apk, path: apk }
       - name: Start emulator
+        env: { ANDROID_AVD_HOME: /home/runner/avd }
         run: |
+          mkdir -p "$ANDROID_AVD_HOME"
           echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm.rules
           sudo udevadm control --reload-rules && sudo udevadm trigger --name-match=kvm
           SM="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"; AVD="$ANDROID_HOME/cmdline-tools/latest/bin/avdmanager"
@@ -67,12 +80,15 @@ jobs:
           (yes || true) | "$SM" emulator platform-tools "$IMG" > /tmp/sdk.log 2>&1 || (tail -20 /tmp/sdk.log; exit 1)
           echo no | "$AVD" create avd -n t -k "$IMG" -d pixel_6 --force
           nohup "$ANDROID_HOME/emulator/emulator" -avd t -no-window -no-audio -no-boot-anim -no-snapshot -gpu swiftshader_indirect -memory 4096 -cores 4 > /tmp/emu.log 2>&1 &
-          timeout 600 "$ANDROID_HOME/platform-tools/adb" wait-for-device shell 'while [ "$(getprop sys.boot_completed)" != 1 ]; do sleep 2; done'
+          EMU=$!; sleep 15; kill -0 $EMU || { cat /tmp/emu.log; exit 1; }
+          timeout 420 "$ANDROID_HOME/platform-tools/adb" wait-for-device shell 'while [ "$(getprop sys.boot_completed)" != 1 ]; do sleep 2; done'
           sleep 20
       - name: Device test
         run: node e2e/device.mjs --apk "$GITHUB_WORKSPACE/apk/app-release.apk"
       - if: always()
-        run: cat e2e/device-results/report.md >> "$GITHUB_STEP_SUMMARY"; tail -20 /tmp/emu.log
+        run: |
+          tail -30 /tmp/emu.log || true
+          cat e2e/device-results/report.md >> "$GITHUB_STEP_SUMMARY" || true
       - if: always()
         uses: actions/upload-artifact@v4
         with: { name: "device-api${{ matrix.api }}", path: mobile/app/e2e/device-results, retention-days: 14 }
