@@ -12,7 +12,9 @@
 | BUG-003 | （Expo）載入下一頁期間繼續滑，滑過的照片會跑回來 | S2 | fixed in 3b628c4（上線前就修掉） |
 | BUG-004 | （Expo）背景載入與滑動的資料庫交易交錯，滑動悄悄寫入失敗 | S1 | fixed in 3b628c4（上線前就修掉） |
 | BUG-005 | （Expo）假相簿的刪除方式不在 schema 允許範圍 | S4 | fixed in 3b628c4（只影響測試） |
-| BUG-006 | （Expo）Android 按「允許」刪除後，App 顯示「已取消」 | S2 | fixed，等模擬器重測 |
+| BUG-006 | （Expo）Android 按「允許」刪除後，App 顯示「已取消」 | S2 | fixed in d03ba27（Android 11、14、16 模擬器重測通過） |
+| BUG-007 | （Expo）台灣的照片地點只顯示里名（「西村里」），沒有縣市 | S4 | open |
+| BUG-008 | （Expo）比較畫面的大小是用像素估的，跟封存區的實際大小差很多（1.2 MB vs 約 0.1 MB） | S4 | open |
 
 ---
 
