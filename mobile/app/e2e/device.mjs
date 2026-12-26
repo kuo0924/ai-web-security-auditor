@@ -203,8 +203,17 @@ const setup = await test('準備：安裝 App、放入測試照片', async () =>
   const apk = opt('apk');
   if (apk) {
     if (!existsSync(apk)) throw new Stop(`找不到 APK：${apk}`);
-    const out = adb(['install', '-r', '-d', resolve(apk)], 300_000);
-    if (!/Success/.test(out)) throw new Stop(`安裝失敗：${out.trim().slice(-200)}`);
+    // 剛開機時 boot_completed 之後，儲存空間和安裝服務可能還沒好
+    for (let i = 0; i < 45 && !(sh('ls -d /sdcard/Android').startsWith('/sdcard') && sh('pm path android').includes('package:')); i++) await sleep(2000);
+    for (let i = 1; ; i++) {
+      const out = adb(['install', '-r', '-d', resolve(apk)], 300_000);
+      if (/Success/.test(out)) break;
+      const why = out.split('\n').find((l) => /INSTALL_|Exception|Error|error/.test(l))?.trim() ?? out.trim();
+      console.log(`第 ${i} 次安裝沒成功：${out.trim().slice(0, 600)}`);
+      // 只有系統服務自己出錯才重試；INSTALL_FAILED_… 是 App 真的被拒絕，直接算失敗
+      if (/INSTALL_/.test(out) || !/Exception/.test(out) || i === 4) throw new Stop(`安裝失敗：${why.slice(0, 300)}`);
+      await sleep(15_000);
+    }
   }
   if (!sh(`pm path ${PKG}`).includes('package:')) throw new Stop('App 還沒安裝，請加上 --apk <APK 路徑>');
   sh(`am force-stop ${PKG}; pm clear ${PKG}; rm -rf ${DIR}; mkdir -p ${DIR}`);
