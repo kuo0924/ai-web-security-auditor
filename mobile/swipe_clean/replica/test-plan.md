@@ -58,6 +58,12 @@ Build：e01d0a6　Date：2026-11-12　Env：Jest（node:sqlite 跑真 SQL、假�
 | L-3 | **上萬張** | 清空 5,000 張 | | 10 批、全部算到（157 ms） | unit | pass |
 | C-1 | **iCloud** | 原圖只在 iCloud 的照片 | | 卡片先顯示縮圖、不卡住 | 手動（iPhone） | **未測：沒有 iPhone** |
 | C-2 | **iCloud** | 行動網路下滑 iCloud 照片 | | 不大量耗流量 | 手動（iPhone） | **未測** |
+| F08-H1 | 隱藏 | happy | 上鎖 2 張 → 系統允許 | 只問一次、原檔離開相簿也不在垃圾桶 | device + e2e + unit | pass（Android 11／14／16） |
+| F08-N1 | 隱藏 | negative | 系統視窗按不允許 | 原檔都在、複本刪掉、可再試 | device + unit | pass |
+| F08-E1 | 隱藏 | edge | 複製失敗、刪一半、App 中途被殺、權限變部分 | 每張照片至少留一份 | unit | pass |
+| F08-S1 | 隱藏 | 安全 | 沒解鎖、取消解鎖、截圖、切到背景 | 看不到內容 | device（PIN） | pass；指紋／臉部待真手機驗證 |
+| F09-H1 | 搬回 | happy | 全部搬回相簿 | 逐位元組相同（含 GPS）、原資料夾／檔名／日期 | device + unit | pass |
+| F08-E2 | 隱藏 | edge | 影片、大量照片、記憶卡、空間不足 | 不遺失 | 手動 | **未在 Android 上測** |
 | D-1 | 實機 | Android 11+：清空 500 張 | | 系統視窗只跳一次、照片進垃圾桶 | 手動 | 4 張：模擬器通過（Android 11／14／16，`npm run e2e:device`）；500 張待驗證 |
 | D-2 | 實機 | Android：系統垃圾桶的照片在 Google 相簿／三星圖庫看不看得到 | | 記錄結果 | 手動 | 待驗證 |
 | D-3 | 實機 | 往上滑 vs Android 回主畫面手勢 | | 不衝突 | 自動 | 模擬器通過（Android 11／14／16）；真手機待驗證 |
