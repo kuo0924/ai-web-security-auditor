@@ -379,6 +379,20 @@ async function run() {
     ok(!err.length, `JS 錯誤：${err[0]?.slice(0, 200)}`);
   });
 }
+/** 取消解鎖。Android 11–14 第一次「返回」只收起鍵盤，要按到視窗真的消失；每次都先看畫面，免得多按而離開上鎖相簿 */
+async function cancelPin() {
+  const showing = async () => find(await ui(), '打開上鎖相簿');
+  for (let i = 0; i < 3 && await showing(); i++) { sh('input keyevent KEYCODE_BACK'); await sleep(1500); }
+  ok(!(await showing()), '按了三次返回，解鎖視窗還在');
+}
+/** 截圖中央有多少亮的像素；系統拒絕截圖（沒有影像資料）回傳 null */
+function litPixels() {
+  const raw = adbRaw(['exec-out', 'screencap']).stdout;
+  if (!raw || raw.length < screen.w * screen.h * 4) return null;
+  const px = centerPixels({ x: screen.w / 2, y: screen.h / 2, w: screen.w });
+  let lit = 0; for (let i = 0; i < px.length; i += 4) if (px[i] + px[i + 1] + px[i + 2] > 30) lit++;
+  return lit;
+}
 async function enterPin() { await sleep(2500); sh(`input text ${PIN}`); await sleep(500); sh('input keyevent KEYCODE_ENTER'); await sleep(2000); }
 
 /** 上鎖相簿：第 3 張（1 月 18 日，有 GPS）和第 5 張（1 月 14 日） */
@@ -396,19 +410,21 @@ async function vaultTests() {
   await step('上鎖相簿：沒解鎖就看不到內容', async () => {
     sh(`locksettings set-pin ${PIN}`); pinSet = true;
     for (const f of names) before[f] = dateTaken(f);
+    ok(litPixels() > 0, '對照組：一般畫面應該截得到圖'); // 證明後面的「截不到」不是截圖功能壞掉
     await swipe(0, -0.62);
     ok(!find(await ui(), '我知道了'), '隱藏說明又跳了一次');
     await tap(lockBtn(2)); await sleep(2500);
     ok(!find(await ui(), '上鎖 2 張'), '還沒解鎖就看得到內容');
-    sh('input keyevent KEYCODE_BACK'); await sleep(1500); // 取消解鎖
+    await cancelPin();
     const b = await waitFor('解鎖', 10_000, '取消後停在上鎖畫面');
     ok(!find(await ui(), '上鎖 2 張'), '取消解鎖卻看得到內容');
     tapAt(b); await enterPin(); await waitFor('上鎖 2 張', 15_000, '輸入螢幕鎖之後的內容');
   });
   await step('上鎖相簿不能截圖', async () => {
-    const raw = centerPixels({ x: screen.w / 2, y: screen.h / 2, w: screen.w });
-    let lit = 0; for (let i = 0; i < raw.length; i += 4) if (raw[i] + raw[i + 1] + raw[i + 2] > 30) lit++;
-    ok(lit === 0, '截圖看得到上鎖相簿的內容');
+    ok(find(await ui(), '上鎖 2 張'), '要在解鎖後的上鎖相簿裡測');
+    const lit = litPixels();
+    ok(!lit, '截圖看得到上鎖相簿的內容');
+    return lit === null ? '系統直接拒絕截圖' : '截圖是全黑的';
   });
   await step('上鎖時按「不允許」：照片都還在相簿', async () => {
     await tap('上鎖 2 張'); await dialog(false); await waitFor('沒有上鎖');
