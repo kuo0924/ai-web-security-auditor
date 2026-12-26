@@ -35,7 +35,8 @@ def save(name, im, when, gps=None):
 
 save('onceover-1.jpg', scene(1), '2037:01:20 12:00:00', gps=(25.0330, 121.5654))  # 台北 101 附近
 for i in range(2, 5):
-    save(f'onceover-{i}.jpg', scene(i * 11), f'2037:01:{21 - i} 12:00:00')
+    # 第 3 張會被上鎖再搬回，要有 GPS 才能確認拍攝地點沒有掉
+    save(f'onceover-{i}.jpg', scene(i * 11), f'2037:01:{21 - i} 12:00:00', gps=(22.6273, 120.3014) if i == 3 else None)
 for k in range(3):  # 三連拍：同一場景、相差 5 秒
     save(f'onceover-burst-{k + 1}.jpg', scene(77, shift=k * 5, light=k * 3), f'2037:01:15 12:00:{10 - k * 5:02d}')
 save('onceover-5.jpg', scene(505), '2037:01:14 12:00:00')

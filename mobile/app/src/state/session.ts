@@ -218,6 +218,43 @@ export class SessionController {
     await this.refreshCounts();
   }
 
+  /** 檔案大小；拿不到的是 null */
+  fileSizes(ids: string[]): Promise<Record<string, number | null>> {
+    return this.lib.fileSizes(ids);
+  }
+
+  /** 取消還沒上鎖的隱藏：照片回到牌堆 */
+  async unhidePending(ids: string[]): Promise<void> {
+    for (const id of ids) if (await this.repo.undecide(id)) this.decidedThisSession.delete(id);
+    const undone = new Set(ids);
+    this.offset = 0;
+    this.set({ deck: { ...this.state.deck, queue: [], history: this.state.deck.history.filter((h) => !undone.has(h.photo.id)) }, exhausted: false });
+    await this.loadMore();
+    await this.refreshCounts();
+  }
+
+  /** 執行會跳系統視窗的操作：期間 App 會短暫進背景，回來時不要重新檢查權限 */
+  async runSystem<T>(fn: () => Promise<T>): Promise<T> {
+    this.systemOp = true;
+    try {
+      return await fn();
+    } finally {
+      this.systemOp = false;
+      await this.refreshCounts();
+    }
+  }
+
+  /**
+   * 這些照片已經離開相簿（進垃圾桶、上鎖）。
+   * - 不能再復原，從復原紀錄拿掉，免得按鈕按了沒反應
+   * - 相簿變短了，讀下一頁的位置要跟著往前，不然會漏掉同樣張數的照片（BUG-009）
+   */
+  photosLeft(ids: string[]): void {
+    const gone = new Set(ids);
+    this.offset = Math.max(0, this.offset - gone.size);
+    this.set({ deck: { ...this.state.deck, history: this.state.deck.history.filter((h) => !gone.has(h.photo.id)) } });
+  }
+
   /** 先查真實檔案大小（Android 準確、iOS 估算），清空前顯示用 */
   async measure(ids: string[]): Promise<number> {
     const sizes = await this.lib.fileSizes(ids);
@@ -247,6 +284,7 @@ export class SessionController {
         const outcome = await this.lib.moveToTrash(chunk);
         result.bytes += await this.repo.finishBatch(batch, outcome);
         result.removed += outcome.removedIds.length;
+        this.photosLeft(outcome.removedIds);
         if (outcome.status !== 'confirmed') {
           result.outcome = outcome.status;
           break; // 使用者取消就停，不要接著跳下一個視窗

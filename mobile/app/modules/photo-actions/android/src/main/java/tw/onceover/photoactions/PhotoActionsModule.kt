@@ -15,10 +15,22 @@ import expo.modules.kotlin.exception.Exceptions
 import expo.modules.kotlin.functions.Coroutine
 import expo.modules.kotlin.modules.Module
 import expo.modules.kotlin.modules.ModuleDefinition
+import expo.modules.kotlin.records.Field
+import expo.modules.kotlin.records.Record
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
 class UnsupportedException : CodedException("ERR_TRASH_UNSUPPORTED", "System trash needs Android 11 (API 30) or newer", null)
+
+class VaultItem : Record {
+  @Field val name: String = ""
+  @Field val sha256: String = ""
+  @Field val mediaType: String = "image"
+  @Field val displayName: String? = null
+  @Field val relativePath: String? = null
+  @Field val mimeType: String? = null
+  @Field val dateTaken: Double? = null
+}
 
 class PhotoActionsModule : Module() {
   private lateinit var trashLauncher: AppContextActivityResultLauncher<TrashInput, Boolean>
@@ -36,13 +48,54 @@ class PhotoActionsModule : Module() {
     AsyncFunction("trash") Coroutine { uris: List<String> ->
       if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) throw UnsupportedException()
       if (uris.isEmpty()) return@Coroutine true
-      trashLauncher.launch(TrashInput(uris, trashed = true))
+      trashLauncher.launch(TrashInput(uris, TrashInput.Action.TRASH))
     }
 
     // 查單一網址時 MediaStore 會連垃圾桶裡的一起回傳，所以要看 IS_TRASHED，不能只看查不查得到
-    AsyncFunction("stillInLibrary") Coroutine { uris: List<String> ->
+    // present：在相簿裡；trashed：在系統垃圾桶；gone：不在了；unknown：查不出來（不能當成刪掉，也不能當成還在）
+    AsyncFunction("presence") Coroutine { uris: List<String> ->
       withContext(Dispatchers.IO) {
-        uris.map { inLibrary(Uri.parse(it)) }
+        uris.map { presence(Uri.parse(it)) }
+      }
+    }
+
+    // ───── 上鎖相簿（Android 11+） ─────
+    Function("vaultBaseUri") {
+      if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) vault().baseUri else null
+    }
+
+    AsyncFunction("vaultCopyIn") Coroutine { uri: String, name: String ->
+      withContext(Dispatchers.IO) {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) throw UnsupportedException()
+        vault().copyIn(uri, name)
+      }
+    }
+
+    // 原檔已經複製並比對過之後才能呼叫
+    AsyncFunction("deleteOriginals") Coroutine { uris: List<String> ->
+      if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) throw UnsupportedException()
+      if (uris.isEmpty()) return@Coroutine true
+      trashLauncher.launch(TrashInput(uris, TrashInput.Action.DELETE))
+    }
+
+    AsyncFunction("vaultExists") Coroutine { names: List<String> ->
+      withContext(Dispatchers.IO) {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) throw UnsupportedException()
+        vault().let { v -> names.map { v.exists(it) } }
+      }
+    }
+
+    AsyncFunction("vaultRemove") Coroutine { name: String ->
+      withContext(Dispatchers.IO) {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) throw UnsupportedException()
+        vault().remove(name)
+      }
+    }
+
+    AsyncFunction("vaultRestore") Coroutine { item: VaultItem ->
+      withContext(Dispatchers.IO) {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) throw UnsupportedException()
+        vault().restore(item.name, item.sha256, item.mediaType, item.displayName, item.relativePath, item.mimeType, item.dateTaken?.toLong())
       }
     }
 
@@ -103,6 +156,7 @@ class PhotoActionsModule : Module() {
       null // 沒有網路、Geocoder 服務不可用
     } ?: return null
     return mapOf(
+      "subregion" to address.subAdminArea,
       "city" to (address.locality ?: address.subAdminArea ?: address.adminArea),
       "district" to address.subLocality,
       "region" to address.adminArea,
@@ -111,14 +165,16 @@ class PhotoActionsModule : Module() {
     )
   }
 
-  private fun inLibrary(uri: Uri): Boolean = try {
+  private fun vault() = Vault(appContext.reactContext ?: throw Exceptions.ReactContextLost())
+
+  private fun presence(uri: Uri): String = try {
     val trash = Build.VERSION.SDK_INT >= Build.VERSION_CODES.R
     val column = if (trash) MediaStore.MediaColumns.IS_TRASHED else MediaStore.MediaColumns._ID
     resolver.query(uri, arrayOf(column), null, null, null)?.use { c ->
-      c.moveToFirst() && !(trash && c.getInt(0) == 1)
-    } ?: true
+      if (!c.moveToFirst()) "gone" else if (trash && c.getInt(0) == 1) "trashed" else "present"
+    } ?: "unknown"
   } catch (e: Exception) {
-    true
+    "unknown"
   }
 
   private fun querySize(uri: Uri): Double? = try {

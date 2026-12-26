@@ -14,7 +14,8 @@
 // 安全：測試照片的拍攝日期都是 2037 年，放在 Pictures/OnceoverTest。每次要刪除之前都會確認
 // 畫面上這張是 2037 年的，不是就停手；清空封存區前也會核對張數。不會動到裝置上原有的照片。
 import { spawnSync } from 'node:child_process';
-import { existsSync, mkdirSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { createHash } from 'node:crypto';
+import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -165,6 +166,11 @@ const ok = (v, what) => { if (!v) throw new Error(what); };
 let alive = false;
 let crashSeen = 0;
 let halted = ''; // 停下來的原因
+const PIN = '1234';
+let pinSet = false;
+const fixtureSha = (f) => createHash('sha256').update(readFileSync(join(HERE, 'fixtures', f))).digest('hex');
+const diskSha = (f) => sh(`sha256sum ${DIR}/${f}`).trim().split(/\s+/)[0];
+const dateTaken = (f) => sh(`content query --uri content://media/external/images/media --projection _display_name:datetaken`).split('\n').find((l) => l.includes(`_display_name=${f},`))?.match(/datetaken=(\S+)/)?.[1];
 function crashes() {
   const log = adb(['logcat', '-d', '-b', 'crash', '-v', 'brief']);
   const lines = log.split(/\r?\n/).filter((l) => l.includes(PKG) || /FATAL EXCEPTION|signal \d+ \(SIG/.test(l));
@@ -248,8 +254,8 @@ async function run() {
   if (!(await step('滑動畫面顯示測試照片、日期', async () => { const s = await guard(); shot('home'); return s.header; }))) return;
 
   await test('拍攝地點顯示地名', async () => {
-    try { const n = await waitFor((ns) => ns.find((x) => HEADER.test(x.desc) && x.desc.includes('，')), 12_000); shot('place'); return n.desc; }
-    catch { throw new Skip('沒有出現地名（模擬器沒網路或沒有 Google 地名服務時會這樣，不算失敗）'); }
+    try { const n = await waitFor((ns) => ns.find((x) => HEADER.test(x.desc) && x.desc.includes('，')), 12_000); shot('place'); if (/台灣/.test(n.desc) || (!/[台臺]北/.test(n.desc) && /里$/.test(n.desc))) throw new Error(`地名看不出縣市：${n.desc}`); return n.desc; }
+    catch (e) { if (/看不出縣市/.test(e.message)) throw e; throw new Skip('沒有出現地名（模擬器沒網路或沒有 Google 地名服務時會這樣，不算失敗）'); }
   });
 
   await step('短拖一下會彈回，不算決定', async () => {
@@ -270,13 +276,15 @@ async function run() {
     await swipe(-0.75, 0); eq((await state()).archive, a.archive, '重新刪除後的封存區'); trashed++;
   });
   await step('往上滑：隱藏，不會變成回到桌面', async () => {
-    const a = await guard(); await swipe(0, -0.62); 
+    const a = await guard(); await swipe(0, -0.62);
     ok(sh('dumpsys activity activities | grep -E "ResumedActivity"').includes(PKG), '往上滑離開了 App（跟系統手勢衝突）');
+    await waitFor(/請先搬回相簿/, 8_000, '第一次隱藏的說明'); shot('hide-intro'); await tap('我知道了');
     const b = await state(); ok(b.day !== a.day, '卡片沒有換下一張'); eq(b.archive, a.archive, '封存區');
   });
   await step('關掉重開：從同一張接著滑', async () => {
     const a = await state(); sh(`am force-stop ${PKG}`); await sleep(1000); launch(); const b = await state();
     eq(b.day, a.day, '最上面這張'); eq(b.archive, a.archive, '封存區');
+    await waitFor(/^上鎖相簿，1 張等著上鎖$/, 8_000, '重開後還記得 1 張等著上鎖');
   });
 
   await step('影片模式：只有影片，能播放、暫停', async () => {
@@ -312,6 +320,8 @@ async function run() {
     const chip = await waitFor('這張有相似的照片，打開比較', 10_000);
     const s = await guard(); shot('similar-chip'); tapAt(chip);
     await waitFor(/拍的照片，(保留|移到封存區)$/, 15_000, '比較畫面'); shot('compare');
+    const est = await waitFor(/^保留 \d+ 張，\d+ 張移到封存區（約 /);
+    ok(/約 [\d.]+ KB/.test(est.text || est.desc), `大小應該是真實檔案大小（約 80 KB），畫面是：${est.text || est.desc}`);
     const b = await waitFor(/^保留 \d+ 張，其他移到封存區$/); const kept = Number((b.desc || b.text).match(/\d+/)[0]);
     const members = (await ui()).filter((n) => /拍的照片，(保留|移到封存區)$/.test(n.desc)).length;
     eq(members, 3, '這組的張數'); eq(kept, 1, '預設保留張數');
@@ -362,10 +372,72 @@ async function run() {
     if (!total) throw new Skip('讀不到畫面更新紀錄');
     return `${total} 幀，掉格 ${g.match(/Janky frames: \d+ \(([\d.]+%)\)/)?.[1]}，90% 的畫面在 ${p90} ms 內${isEmu ? '（模擬器數字只能參考，真手機才準）' : ''}`;
   });
+  await vaultTests();
   await test('全程沒有當機、沒有 JS 錯誤', async () => {
     ok(pid(), 'App 已經不在執行');
     const err = adb(['logcat', '-d', '-s', 'ReactNativeJS:E']).split('\n').filter((l) => / E .*ReactNativeJS|E\/ReactNativeJS/.test(l));
     ok(!err.length, `JS 錯誤：${err[0]?.slice(0, 200)}`);
+  });
+}
+async function enterPin() { await sleep(2500); sh(`input text ${PIN}`); await sleep(500); sh('input keyevent KEYCODE_ENTER'); await sleep(2000); }
+
+/** 上鎖相簿：第 3 張（1 月 18 日，有 GPS）和第 5 張（1 月 14 日） */
+async function vaultTests() {
+  if (sdk < 30) return test('上鎖相簿', async () => { throw new Skip('需要 Android 11 以上'); });
+  if (!isEmu) return test('上鎖相簿', async () => { throw new Skip('要設定螢幕鎖才能測，不會去動真手機的螢幕鎖'); });
+  const names = ['onceover-3.jpg', 'onceover-5.jpg'];
+  const lockBtn = (n) => new RegExp(`^上鎖相簿，${n} 張等著上鎖$`);
+  const present = () => names.filter((f) => onDisk().includes(f));
+  const before = {};
+  const dialog = async (allow) => {
+    const d = await waitFor((ns) => ns.find((n) => /providers\.media/.test(n.pkg) && n.id === (allow ? 'android:id/button1' : 'android:id/button2')), 20_000, '系統的刪除確認視窗');
+    tapAt(d); await sleep(2500);
+  };
+  await step('上鎖相簿：沒解鎖就看不到內容', async () => {
+    sh(`locksettings set-pin ${PIN}`); pinSet = true;
+    for (const f of names) before[f] = dateTaken(f);
+    await swipe(0, -0.62);
+    ok(!find(await ui(), '我知道了'), '隱藏說明又跳了一次');
+    await tap(lockBtn(2)); await sleep(2500);
+    ok(!find(await ui(), '上鎖 2 張'), '還沒解鎖就看得到內容');
+    sh('input keyevent KEYCODE_BACK'); await sleep(1500); // 取消解鎖
+    const b = await waitFor('解鎖', 10_000, '取消後停在上鎖畫面');
+    ok(!find(await ui(), '上鎖 2 張'), '取消解鎖卻看得到內容');
+    tapAt(b); await enterPin(); await waitFor('上鎖 2 張', 15_000, '輸入螢幕鎖之後的內容');
+  });
+  await step('上鎖相簿不能截圖', async () => {
+    const raw = centerPixels({ x: screen.w / 2, y: screen.h / 2, w: screen.w });
+    let lit = 0; for (let i = 0; i < raw.length; i += 4) if (raw[i] + raw[i + 1] + raw[i + 2] > 30) lit++;
+    ok(lit === 0, '截圖看得到上鎖相簿的內容');
+  });
+  await step('上鎖時按「不允許」：照片都還在相簿', async () => {
+    await tap('上鎖 2 張'); await dialog(false); await waitFor('沒有上鎖');
+    eq(present().length, 2, '相簿裡的原檔'); await tap('好');
+  });
+  await step('上鎖並按「允許」：照片離開相簿，也不在垃圾桶', async () => {
+    await tap('上鎖 2 張'); await dialog(true); await waitFor('上鎖了 2 張');
+    eq(onDisk().filter((f) => names.some((n) => f.includes(n))).length, 0, '相簿和垃圾桶裡的原檔'); await tap('好');
+    eq((await ui()).filter((n) => /^上鎖的照片，2037年1月(18|14)日$/.test(n.desc)).length, 2, '上鎖相簿裡的照片');
+  });
+  await step('離開 App 就重新上鎖', async () => {
+    await tap(/^上鎖的照片，2037年1月18日$/); await waitFor('關閉');
+    sh('input keyevent KEYCODE_HOME'); await sleep(2000); launch(); await sleep(1500);
+    ok(!(await ui()).some((n) => /^上鎖的照片/.test(n.desc) || n.desc === '關閉'), '回來時沒有重新上鎖');
+    await tap('解鎖'); await enterPin(); await waitFor(/^上鎖的照片，/);
+  });
+  await step('強制關閉重開：上鎖的照片還在', async () => {
+    sh(`am force-stop ${PKG}`); await sleep(1000); launch();
+    await tap(lockBtn(0), 30_000); await enterPin();
+    await waitFor((ns) => ns.filter((n) => /^上鎖的照片，/.test(n.desc)).length === 2, 15_000, '2 張上鎖的照片');
+  });
+  await step('搬回相簿：跟原檔一模一樣（內容、GPS、檔名、日期）', async () => {
+    await tap('全部搬回相簿'); await tap('搬回相簿'); await waitFor('搬回了 2 張', 20_000); await tap('好');
+    for (const f of names) {
+      eq(diskSha(f), fixtureSha(f), `${f} 的內容`);
+      eq(dateTaken(f), before[f], `${f} 的拍攝日期`);
+    }
+    await waitFor('上鎖相簿是空的');
+    return '逐位元組相同，原資料夾、原檔名';
   });
 }
 /** 前面當機或停手之後，後面的步驟就不跑 */
@@ -377,6 +449,7 @@ async function step(name, fn) {
 }
 
 function finish() {
+  if (pinSet) sh(`locksettings clear --old ${PIN}`);
   writeFileSync(join(OUT, 'logcat.txt'), adb(['logcat', '-d', '-v', 'time']));
   if (!flag('keep')) { sh(`rm -rf ${DIR}`); sh('content call --uri content://media --method scan_volume --arg external_primary', 120_000); }
   const n = (s) => results.filter((r) => r.status === s).length;

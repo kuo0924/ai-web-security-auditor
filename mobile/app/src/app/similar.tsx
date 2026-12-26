@@ -6,7 +6,7 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import * as Haptics from 'expo-haptics';
 import { estimateBytes, formatBytes } from '../core/format';
 import type { SimilarGroupRow } from '../data/repo';
-import { useSimilar } from '../state/AppProvider';
+import { useSession, useSimilar } from '../state/AppProvider';
 import { useTheme } from '../theme';
 import { Button, EmptyState, Icon, ProgressBar, Text } from '../ui';
 
@@ -27,6 +27,8 @@ export default function SimilarScreen() {
   const insets = useSafeAreaInsets();
   const { width } = useWindowDimensions();
   const { similar, state } = useSimilar();
+  const { ctrl } = useSession();
+  const [sizes, setSizes] = useState<Record<string, number | null>>({});
   const params = useLocalSearchParams<{ group?: string }>();
   const [startId] = useState(params.group);
   const [index, setIndex] = useState(0);
@@ -46,6 +48,16 @@ export default function SimilarScreen() {
   useEffect(() => {
     if (group) setKeep(new Set([group.bestId]));
   }, [group?.id]);
+
+  // 真實檔案大小（Android）；用像素估的會差很多（BUG-008）。iOS 拿不到才估
+  useEffect(() => {
+    if (!group || !ctrl) return;
+    let alive = true;
+    void ctrl.fileSizes(group.members.map((m) => m.id)).then((s) => alive && setSizes(s)).catch(() => {});
+    return () => {
+      alive = false;
+    };
+  }, [group?.id, ctrl]); // eslint-disable-line react-hooks/exhaustive-deps
 
   if (!similar || !state) return <View style={{ flex: 1, backgroundColor: t.color['photo-backdrop'] }} />;
 
@@ -94,7 +106,7 @@ export default function SimilarScreen() {
   const removeCount = group.members.length - keep.size;
   const removeBytes = group.members
     .filter((m) => !keep.has(m.id))
-    .reduce((s, m) => s + estimateBytes(m.width, m.height, m.mediaType), 0);
+    .reduce((s, m) => s + (sizes[m.id] ?? estimateBytes(m.width, m.height, m.mediaType)), 0);
   const cols = group.members.length === 2 || width < 600 ? 2 : 3;
   const tile = (width - t.space[4] * 2 - t.space[2] * (cols - 1)) / cols;
 

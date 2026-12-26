@@ -13,6 +13,8 @@ export function formatShotDate(ms: number | null): { date: string; time: string 
 }
 
 export type Place = {
+  /** 縣市底下那一層（Android subAdminArea） */
+  subregion?: string | null;
   city: string | null;
   district: string | null;
   region: string | null;
@@ -23,8 +25,13 @@ export type Place = {
 /** 例如「台北市 大安區」；在國外加國家「京都市 · 日本」 */
 export function formatPlace(p: Place | null, homeCountry: string | null): string | null {
   if (!p) return null;
-  const local = [p.city ?? p.region, p.district && p.district !== p.city ? p.district : null].filter(Boolean).join(' ');
   const abroad = p.isoCountryCode && homeCountry && p.isoCountryCode.toUpperCase() !== homeCountry.toUpperCase();
+  // Android 在台灣常把「里」當成 city（例如「西村里」），前面要有縣市才看得懂（BUG-007）
+  const village = !!p.city && /[里村]$/.test(p.city);
+  const parts = abroad
+    ? [p.city ?? p.region, p.district]
+    : [p.region !== p.country ? p.region : null, village ? (p.subregion ?? p.district ?? p.city) : p.city, p.district];
+  const local = [...new Set(parts.filter(Boolean))].slice(0, 2).join(' ');
   if (!local) return p.country ?? null;
   return abroad && p.country ? `${local} · ${p.country}` : local;
 }

@@ -22,6 +22,25 @@ public class PhotoActionsModule: Module {
       ids.map { _ in nil }
     }
 
+    /// 往上滑隱藏：放進系統「已隱藏」相簿（照片留在原處，不會複製或刪除）
+    AsyncFunction("setHidden") { (ids: [String], hidden: Bool, promise: Promise) in
+      let clean = ids.map { $0.hasPrefix("ph://") ? String($0.dropFirst(5)) : $0 }
+      let options = PHFetchOptions()
+      options.includeHiddenAssets = true
+      let assets = PHAsset.fetchAssets(withLocalIdentifiers: clean, options: options)
+      PHPhotoLibrary.shared().performChanges({
+        assets.enumerateObjects { asset, _, _ in
+          PHAssetChangeRequest(for: asset).isHidden = hidden
+        }
+      }, completionHandler: { success, error in
+        if let e = error as NSError?, e.code != 3072 {
+          promise.reject("ERR_HIDE", e.localizedDescription)
+        } else {
+          promise.resolve(success)
+        }
+      })
+    }
+
     /// 照片拍攝地點：PHAsset.location（不用讀檔案）
     AsyncFunction("locations") { (ids: [String]) -> [[String: Double]?] in
       let clean = ids.map { $0.hasPrefix("ph://") ? String($0.dropFirst(5)) : $0 }

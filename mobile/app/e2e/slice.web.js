@@ -43,6 +43,8 @@ const srv = http.createServer((req, res) => {
     await drag(p, 60, 0);    // below threshold → snaps back
     step('short drag snaps back (counter still 2)', await counter(p) === 2);
     await drag(p, 0, -320);  // up = hide
+    step('first hide explains where photos go', await p.getByText('往上滑＝隱藏').count() === 1 && await p.getByText(/請先搬回相簿/).count() === 1);
+    await p.getByRole('button', { name: '我知道了' }).tap(); await p.waitForTimeout(600);
     step('drag up → hide (counter 3, archive still 1)', await counter(p) === 3 && await p.getByLabel('封存區，1 張').count() === 1);
     await p.getByRole('button', { name: '刪除這張照片' }).tap(); await p.waitForTimeout(600);
     await p.getByRole('button', { name: '刪除這張照片' }).tap(); await p.waitForTimeout(600);

@@ -14,7 +14,7 @@ jest.mock('../../modules/photo-actions', () => ({
       if (mockAllow) ids.forEach((id) => (mockRows.get(id)!.trashed = true));
       return mockAllow;
     },
-    stillInLibrary: async (ids: string[]) => ids.map((id) => mockRows.has(id) && !mockRows.get(id)!.trashed),
+    presence: async (ids: string[]) => ids.map((id) => (!mockRows.has(id) ? 'gone' : mockRows.get(id)!.trashed ? 'trashed' : 'present')),
   },
 }));
 jest.mock('expo-media-library', () => {

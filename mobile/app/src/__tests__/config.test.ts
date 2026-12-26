@@ -36,3 +36,7 @@ test('不要音訊、不要定位、不要懸浮視窗', () => {
 test('讀照片地點需要的 ACCESS_MEDIA_LOCATION 有宣告', () => {
   expect(app.expo.android.permissions).toContain('android.permission.ACCESS_MEDIA_LOCATION');
 });
+
+test('App 資料不做系統備份：上鎖相簿不會被傳到雲端，也不會還原成「有紀錄、沒檔案」', () => {
+  expect(app.expo.android.allowBackup).toBe(false);
+});

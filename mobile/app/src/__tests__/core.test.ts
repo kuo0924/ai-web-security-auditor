@@ -104,6 +104,10 @@ describe('拍攝日期／地點', () => {
     expect(formatPlace({ ...tp, district: null }, 'TW')).toBe('台北市');
     expect(formatPlace({ city: null, district: null, region: null, country: '冰島', isoCountryCode: 'IS' }, 'TW')).toBe('冰島');
     expect(formatPlace(null, 'TW')).toBeNull();
+    // BUG-007：Android 實機回傳的台灣地址，city 是里名
+    expect(formatPlace({ city: '西村里', district: null, region: '台北市', country: '台灣', isoCountryCode: 'TW' }, 'TW')).toBe('台北市 西村里');
+    expect(formatPlace({ city: '西村里', subregion: '信義區', district: null, region: '台北市', country: '台灣', isoCountryCode: 'TW' }, 'TW')).toBe('台北市 信義區');
+    expect(formatPlace({ city: '花蓮市', district: null, region: '花蓮縣', country: '台灣', isoCountryCode: 'TW' }, 'TW')).toBe('花蓮縣 花蓮市');
   });
   test('placeKey 約 1 公里內視為同一地點', () => {
     expect(placeKey(25.0331, 121.5612)).toBe(placeKey(25.0349, 121.5649));

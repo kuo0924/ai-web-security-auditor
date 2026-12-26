@@ -23,6 +23,29 @@ export type SimilarGroupRow = {
 
 export type Stats = { kept: number; archived: number; removed: number; bytesRemoved: number; hidden: number };
 
+/**
+ * 隱藏的照片。hiding＋沒有 vault_path：排隊中，還在相簿。hiding＋有 vault_path：正在搬（可能中斷過，要對帳）。
+ */
+export type HiddenItem = {
+  asset_id: string;
+  store: 'ios_hidden' | 'android_vault';
+  status: 'hiding' | 'hidden' | 'restoring' | 'restored' | 'failed' | 'lost';
+  media_type: 'image' | 'video';
+  vault_path: string | null;
+  original_display_name: string | null;
+  original_relative_path: string | null;
+  mime_type: string | null;
+  date_taken: number | null;
+  byte_size: number | null;
+  sha256: string | null;
+  hidden_at: number;
+  restored_asset_id: string | null;
+  created_at?: number | null;
+  duration_ms?: number | null;
+};
+export type HiddenPatch = Partial<Omit<HiddenItem, 'asset_id' | 'store' | 'media_type' | 'hidden_at' | 'created_at' | 'duration_ms'>>;
+const HIDDEN_COLUMNS = ['status', 'vault_path', 'original_display_name', 'original_relative_path', 'mime_type', 'date_taken', 'byte_size', 'sha256', 'restored_asset_id'] as const;
+
 const now = () => Date.now();
 const uuid = () =>
   'xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx'.replace(/[xy]/g, (c) => {
@@ -112,24 +135,28 @@ export class Repo implements RepoLike {
         );
       }
       if (decision === 'hide') {
-        // 垂直切片：先記錄成「排隊隱藏」。真正搬進上鎖相簿／設成 iOS 隱藏在下一個里程碑（build-log）。
+        // 先排隊，照片還在相簿；到上鎖相簿按「上鎖」才一起處理（系統只問一次）。
+        // WHERE：絕對不能蓋掉已經上鎖的那一筆，vault_path 是找到檔案的唯一線索。
         await tx.run(
           `INSERT INTO hidden_items (asset_id, store, status, media_type, hidden_at) VALUES (?,?, 'hiding', ?, ?)
-           ON CONFLICT(asset_id) DO UPDATE SET status = 'hiding', hidden_at = excluded.hidden_at`,
+           ON CONFLICT(asset_id) DO UPDATE SET status = 'hiding', hidden_at = excluded.hidden_at, vault_path = NULL, sha256 = NULL, restored_asset_id = NULL
+             WHERE hidden_items.status IN ('restored','failed','lost') OR (hidden_items.status = 'hiding' AND hidden_items.vault_path IS NULL)`,
           [photo.id, this.platform === 'ios' ? 'ios_hidden' : 'android_vault', photo.mediaType, t],
         );
       }
     });
   }
 
-  /** 復原：把這張照片的決定整個拿掉。已經送進系統垃圾桶的不能在這裡復原。 */
+  /** 復原：把這張照片的決定整個拿掉。已經送進系統垃圾桶、或已經開始搬進上鎖相簿的，不能在這裡復原。 */
   async undecide(assetId: string): Promise<boolean> {
     const rows = await this.all<{ status: string }>('SELECT status FROM archive_items WHERE asset_id = ?', [assetId]);
     if (rows[0] && rows[0].status !== 'archived') return false;
+    const [h] = await this.all<{ status: string; vault_path: string | null }>('SELECT status, vault_path FROM hidden_items WHERE asset_id = ?', [assetId]);
+    if (h && (h.status === 'hidden' || h.status === 'restoring' || (h.status === 'hiding' && h.vault_path))) return false;
     await this.transaction(async (tx) => {
       await tx.run('DELETE FROM decisions WHERE asset_id = ?', [assetId]);
       await tx.run("DELETE FROM archive_items WHERE asset_id = ? AND status = 'archived'", [assetId]);
-      await tx.run("DELETE FROM hidden_items WHERE asset_id = ? AND status = 'hiding'", [assetId]);
+      await tx.run("DELETE FROM hidden_items WHERE asset_id = ? AND status = 'hiding' AND vault_path IS NULL", [assetId]);
     });
     return true;
   }
@@ -338,6 +365,59 @@ export class Repo implements RepoLike {
       now(),
       groupId,
     ]);
+  }
+
+  // ───────── 隱藏（architecture §4.2） ─────────
+
+  async hiddenItems(): Promise<HiddenItem[]> {
+    return this.all<HiddenItem>(
+      `SELECT h.*, a.created_at, a.duration_ms FROM hidden_items h LEFT JOIN assets a ON a.asset_id = h.asset_id
+       WHERE h.status IN ('hiding','hidden','restoring','lost') ORDER BY h.hidden_at DESC`,
+    );
+  }
+
+  /** 開始搬之前先記下檔名。只有「還在排隊」的才拿得到；回傳 false 表示使用者剛剛復原了 */
+  async claimHide(assetId: string, vaultPath: string): Promise<boolean> {
+    await this.run("UPDATE hidden_items SET vault_path = ?, sha256 = NULL WHERE asset_id = ? AND status = 'hiding' AND vault_path IS NULL", [vaultPath, assetId]);
+    const rows = await this.all("SELECT 1 FROM hidden_items WHERE asset_id = ? AND status = 'hiding' AND vault_path = ?", [assetId, vaultPath]);
+    return rows.length === 1;
+  }
+
+  async patchHidden(assetId: string, patch: HiddenPatch): Promise<void> {
+    const cols = HIDDEN_COLUMNS.filter((c) => c in patch);
+    if (!cols.length) return;
+    await this.run(`UPDATE hidden_items SET ${cols.map((c) => `${c} = ?`).join(', ')} WHERE asset_id = ?`, [...cols.map((c) => patch[c] ?? null), assetId]);
+  }
+
+  /** 搬回相簿完成：記下新 ID，並把新照片記成「保留」（才剛決定要留，不用再問一次） */
+  async finishRestore(item: HiddenItem, newAssetId: string): Promise<void> {
+    const t = now();
+    const created = item.created_at ?? item.date_taken ?? null;
+    await this.transaction(async (tx) => {
+      await tx.run("UPDATE hidden_items SET status = 'restored', restored_at = ?, restored_asset_id = ? WHERE asset_id = ?", [t, newAssetId, item.asset_id]);
+      if (newAssetId === item.asset_id) {
+        await tx.run("UPDATE decisions SET decision = 'keep', decided_at = ? WHERE asset_id = ?", [t, newAssetId]);
+        return;
+      }
+      await tx.run(
+        `INSERT INTO assets (asset_id, media_type, duration_ms, created_at, section_key, first_seen_at, last_seen_at) VALUES (?,?,?,?,?,?,?)
+         ON CONFLICT(asset_id) DO UPDATE SET last_seen_at = excluded.last_seen_at, missing_since = NULL`,
+        [newAssetId, item.media_type, item.duration_ms ?? null, created, sectionKey(created), t, t],
+      );
+      await tx.run(
+        `INSERT INTO decisions (asset_id, decision, source, section_key, decided_at) VALUES (?, 'keep', 'bulk', ?, ?)
+         ON CONFLICT(asset_id) DO UPDATE SET decision = 'keep', decided_at = excluded.decided_at`,
+        [newAssetId, sectionKey(created), t],
+      );
+    });
+  }
+
+  async getKv(key: string): Promise<string | null> {
+    const [r] = await this.all<{ value: string }>('SELECT value FROM app_kv WHERE key = ?', [key]);
+    return r?.value ?? null;
+  }
+  async setKv(key: string, value: string): Promise<void> {
+    await this.run('INSERT INTO app_kv (key, value) VALUES (?,?) ON CONFLICT(key) DO UPDATE SET value = excluded.value', [key, value]);
   }
 
   async stats(): Promise<Stats> {

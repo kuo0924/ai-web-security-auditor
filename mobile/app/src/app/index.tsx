@@ -8,9 +8,9 @@ import { prefetchTargets } from '../core/deck';
 import { formatDuration, sectionKey, sectionLabel } from '../core/format';
 import { formatShotDate } from '../core/photoMeta';
 import type { Decision } from '../core/types';
-import { usePlace, useSession, useSimilarGroups } from '../state/AppProvider';
+import { usePlace, useSession, useSimilarGroups, useVault } from '../state/AppProvider';
 import { useTheme } from '../theme';
-import { EmptyState, GlassButton, Icon, ProgressBar, Segmented, Text } from '../ui';
+import { Button, EmptyState, GlassButton, Icon, ProgressBar, Segmented, Sheet, Text } from '../ui';
 import { ActionBar } from '../features/swipe/ActionBar';
 import { DeniedView, PartialBanner } from '../features/swipe/PermissionViews';
 import { NextCard, SwipeCard, type SwipeCardHandle } from '../features/swipe/SwipeCard';
@@ -19,7 +19,7 @@ const TOAST_MS = 4000;
 const toastMeta: Record<Decision, { text: string; icon: 'keep' | 'delete' | 'hide'; role: 'keep' | 'delete' | 'hide' }> = {
   keep: { text: '已保留', icon: 'keep', role: 'keep' },
   delete: { text: '已移到封存區', icon: 'delete', role: 'delete' },
-  hide: { text: '已隱藏', icon: 'hide', role: 'hide' },
+  hide: { text: '已加入待上鎖', icon: 'hide', role: 'hide' },
 };
 
 /** 卡片底部「有 N 張相似 · 比較」，memo 起來：只有組數或組別變了才重繪 */
@@ -49,6 +49,8 @@ export default function SwipeScreen() {
   const { similar, groupOf, groups } = useSimilarGroups();
   const card = useRef<SwipeCardHandle>(null);
   const [toast, setToast] = useState<Decision | null>(null);
+  const { vault, state: vaultState } = useVault();
+  const [intro, setIntro] = useState(false);
 
   useEffect(() => {
     if (!toast) return;
@@ -68,10 +70,16 @@ export default function SwipeScreen() {
       if (!ctrl) return;
       similar?.hold();
       void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light).catch(() => {});
-      void ctrl.decide(d);
+      const saved = ctrl.decide(d);
       setToast(d);
+      if (d === 'hide' && vault) {
+        void saved.then(async () => {
+          await vault.refresh();
+          if (!(await vault.introSeen())) setIntro(true);
+        });
+      }
     },
-    [ctrl, similar],
+    [ctrl, similar, vault],
   );
   // 手指一碰到卡片，背景分析就先讓開
   const onTouch = useCallback(() => similar?.hold(), [similar]);
@@ -104,6 +112,7 @@ export default function SwipeScreen() {
   const [top, next, third] = state.deck.queue;
   const done = state.deck.counts.keep + state.deck.counts.delete + state.deck.counts.hide;
   const remaining = state.deck.queue.length;
+  const pendingHide = vaultState?.pending.length ?? 0;
   const shot = formatShotDate(top?.createdAt ?? null);
 
   return (
@@ -129,7 +138,9 @@ export default function SwipeScreen() {
         <GlassButton icon="trash-bin" label={`封存區，${state.archiveCount} 張`} badge={state.archiveCount} onPress={() => router.push('/archive')} />
       </View>
       {/* 全部／只看影片（最長的先，最快清出空間） */}
-      <View style={{ paddingTop: t.space[3] }}>
+      <View style={{ paddingTop: t.space[3], paddingHorizontal: t.space[4], flexDirection: 'row', alignItems: 'center' }}>
+        <View style={{ width: 44 }} />
+        <View style={{ flex: 1 }}>
         <Segmented
           value={state.filter}
           onChange={(f) => {
@@ -141,6 +152,8 @@ export default function SwipeScreen() {
             { value: 'videos', label: '影片 · 大的先', icon: 'video' },
           ]}
         />
+        </View>
+        <GlassButton icon="lock" label={`上鎖相簿，${pendingHide} 張等著上鎖`} badge={pendingHide} onPress={() => router.push('/vault')} />
       </View>
       {/* 進度：這次整理了幾張（知道總數時顯示進度條） */}
       <View style={{ flexDirection: 'row', alignItems: 'center', gap: t.space[3], paddingHorizontal: t.space[5], paddingTop: t.space[3] }}>
@@ -200,7 +213,7 @@ export default function SwipeScreen() {
               accessibilityRole="button"
               accessibilityLabel="復原"
               onPress={() => {
-                void ctrl.undo();
+                void ctrl.undo().then(() => vault?.refresh());
                 setToast(null);
               }}
               style={{ backgroundColor: t.color.surface, borderRadius: t.radius.pill, paddingHorizontal: t.space[3], height: 32, justifyContent: 'center' }}
@@ -216,11 +229,44 @@ export default function SwipeScreen() {
           actions={[
             { icon: 'delete', label: '刪除', a11y: '刪除這張照片', role: 'delete', big: true, disabled: !top, onPress: () => card.current?.fly('delete') },
             { icon: 'hide', label: '隱藏', a11y: '隱藏這張照片', role: 'hide', disabled: !top, onPress: () => card.current?.fly('hide') },
-            { icon: 'undo', label: '復原', a11y: '復原上一張', role: 'text', disabled: !state.deck.history.length, onPress: () => void ctrl.undo() },
+            { icon: 'undo', label: '復原', a11y: '復原上一張', role: 'text', disabled: !state.deck.history.length, onPress: () => void ctrl.undo().then(() => vault?.refresh()) },
             { icon: 'keep', label: '保留', a11y: '保留這張照片', role: 'keep', big: true, disabled: !top, onPress: () => card.current?.fly('keep') },
           ]}
         />
       </View>
+
+      {/* S16 第一次往上滑：先講清楚照片會去哪裡，再決定要不要用 */}
+      <HideIntro
+        visible={intro}
+        onAccept={() => {
+          setIntro(false);
+          void vault?.markIntroSeen();
+        }}
+        onDecline={() => {
+          setIntro(false);
+          setToast(null);
+          void ctrl.undo().then(() => vault?.refresh());
+        }}
+        ios={vault?.method() === 'ios_hidden'}
+      />
     </View>
+  );
+}
+
+function HideIntro({ visible, ios, onAccept, onDecline }: { visible: boolean; ios?: boolean; onAccept: () => void; onDecline: () => void }) {
+  return (
+    <Sheet visible={visible} onClose={onDecline} title="往上滑＝隱藏">
+      {ios ? (
+        <Text>照片會放進「照片」App 的「已隱藏」相簿，要用 Face ID 才打得開。滑完後按右上方的鎖頭，一次全部隱藏。</Text>
+      ) : (
+        <>
+          <Text>照片會搬進 Onceover 的上鎖相簿，其他 App 都看不到。滑完後按右上方的鎖頭，一次全部上鎖。</Text>
+          <Text style={{ fontWeight: '700' }}>移除 Onceover 或清除它的資料，上鎖的照片會一起消失。換手機或移除前，請先搬回相簿。</Text>
+          <Text variant="footnote" color="text-muted">上鎖的照片不會再備份到 Google 相簿；之前已經備份到雲端的那一份，也不會被刪掉。</Text>
+        </>
+      )}
+      <Button label="我知道了" onPress={onAccept} />
+      <Button label="先不要隱藏這張" variant="ghost" onPress={onDecline} />
+    </Sheet>
   );
 }

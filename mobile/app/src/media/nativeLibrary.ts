@@ -58,8 +58,9 @@ export const nativeLibrary: PhotoLibrary = {
   async stillPresent(ids) {
     // Android 一定要問 IS_TRASHED：用網址單獨查詢時，垃圾桶裡的檔案也讀得到（BUG-006）
     if (Platform.OS === 'android' && PhotoActions) {
-      const flags = await PhotoActions.stillInLibrary(ids);
-      return new Set(ids.filter((_, i) => flags[i]));
+      const states = await PhotoActions.presence(ids);
+      // 查不出來也算還在：寧可說沒刪掉，也不要誤報已刪除
+      return new Set(ids.filter((_, i) => states[i] === 'present' || states[i] === 'unknown'));
     }
     const present = new Set<string>();
     await Promise.all(

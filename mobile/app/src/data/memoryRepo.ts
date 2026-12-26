@@ -1,6 +1,6 @@
 import { estimateBytes } from '../core/format';
 import type { Decision, Photo, TrashMethod, TrashOutcome } from '../core/types';
-import type { ArchiveItem, SimilarGroupRow, Stats } from './repo';
+import type { ArchiveItem, HiddenItem, HiddenPatch, SimilarGroupRow, Stats } from './repo';
 import type { HashedPhoto, SimilarGroupDraft } from '../similar/group';
 import type { RepoLike } from './types';
 
@@ -80,6 +80,12 @@ export class MemoryRepo implements RepoLike {
   }
   async decide(photo: Photo, decision: Decision) {
     this.decisions.set(photo.id, decision);
+    if (decision === 'hide')
+      this.hiddenRows.set(photo.id, {
+        asset_id: photo.id, store: 'android_vault', status: 'hiding', media_type: photo.mediaType, vault_path: null,
+        original_display_name: null, original_relative_path: null, mime_type: null, date_taken: null, byte_size: null, sha256: null,
+        hidden_at: Date.now(), restored_asset_id: null, created_at: photo.createdAt, duration_ms: photo.durationMs ?? null,
+      });
     if (decision === 'delete')
       this.items.set(photo.id, {
         asset_id: photo.id,
@@ -90,7 +96,35 @@ export class MemoryRepo implements RepoLike {
         duration_ms: photo.durationMs ?? null,
       });
   }
+  private hiddenRows = new Map<string, HiddenItem>();
+  private kv = new Map<string, string>();
+  async hiddenItems() {
+    return [...this.hiddenRows.values()].filter((h) => h.status !== 'restored').map((h) => ({ ...h })).reverse();
+  }
+  async claimHide(id: string, vaultPath: string) {
+    const h = this.hiddenRows.get(id);
+    if (!h || h.status !== 'hiding' || h.vault_path) return false;
+    h.vault_path = vaultPath;
+    return true;
+  }
+  async patchHidden(id: string, patch: HiddenPatch) {
+    const h = this.hiddenRows.get(id);
+    if (h) Object.assign(h, patch);
+  }
+  async finishRestore(item: HiddenItem, newId: string) {
+    await this.patchHidden(item.asset_id, { status: 'restored', restored_asset_id: newId });
+    this.decisions.set(newId, 'keep');
+  }
+  async getKv(key: string) {
+    return this.kv.get(key) ?? null;
+  }
+  async setKv(key: string, value: string) {
+    this.kv.set(key, value);
+  }
   async undecide(id: string) {
+    const h = this.hiddenRows.get(id);
+    if (h && (h.status !== 'hiding' || h.vault_path)) return false;
+    this.hiddenRows.delete(id);
     const it = this.items.get(id);
     if (it && it.status !== 'archived') return false;
     this.decisions.delete(id);

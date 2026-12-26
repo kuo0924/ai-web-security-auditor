@@ -14,6 +14,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
       if (!alive) return;
       setCtrls(c);
       await c.session.start();
+      await c.vault.start().catch(() => {}); // 收尾上次沒搬完的；失敗也不能擋住滑動
       // 先讓使用者開始滑，3 秒後才在背景分析相似照片
       if (c.session.state.access !== 'denied') setTimeout(() => void c.similar.scan(), 3000);
     });
@@ -65,6 +66,12 @@ export function useSimilar() {
   const c = useContext(Ctx)?.similar ?? null;
   const state = useSyncExternalStore(c ? c.subscribe : noop, () => c?.getState() ?? null);
   return { similar: c, state };
+}
+
+export function useVault() {
+  const c = useContext(Ctx)?.vault ?? null;
+  const state = useSyncExternalStore(c ? c.subscribe : noop, () => c?.getState() ?? null);
+  return { vault: c, state };
 }
 
 /** 這張照片的地名（非同步查，查到才顯示；同時預先查接下來的照片） */

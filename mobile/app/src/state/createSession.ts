@@ -7,8 +7,10 @@ import { deviceCountry } from '../core/photoMeta';
 import { SimilarController } from '../similar/controller';
 import { nativeImageSource } from '../similar/imageSource';
 import { SessionController } from './session';
+import { nativeVault } from '../media/nativeVault';
+import { VaultController } from './vault';
 
-export type AppControllers = { session: SessionController; similar: SimilarController; places: PlaceService };
+export type AppControllers = { session: SessionController; similar: SimilarController; places: PlaceService; vault: VaultController };
 
 export async function createSession(): Promise<AppControllers> {
   const db = await openExpoDb();
@@ -17,6 +19,7 @@ export async function createSession(): Promise<AppControllers> {
   return {
     session,
     similar: new SimilarController(repo, nativeLibrary, nativeImageSource, session),
+    vault: new VaultController(repo, nativeVault, session),
     places: new PlaceService(nativeLibrary, deviceCountry()),
   };
 }
